@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Engine Sound</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#0d0f12;color:#f2f2f2;font-family:system-ui,sans-serif;
+display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;padding:24px}
+#speed{font-size:130px;font-weight:700;line-height:1;text-align:center}
+.sub{color:#9aa3ad;font-size:22px;text-align:center}
+#bar{width:min(700px,90vw);height:22px;background:#22272e;border-radius:11px;overflow:hidden}
+#fill{height:100%;width:0;background:#ff5a36}
+.row{display:flex;gap:14px;flex-wrap:wrap;justify-content:center;align-items:center}
+button,select{font-size:22px;padding:18px 28px;border-radius:14px;border:0;background:#262c34;color:#fff}
+#start{background:#ff5a36;color:#111;font-weight:700}
+#pedals button{min-width:190px;min-height:90px;touch-action:none;user-select:none}
+input[type=range]{width:260px;height:40px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div><div id="speed">0</div><div class="sub">km/h</div></div>
+<div class="sub"><span id="rpm">0</span> rpm · gear <span id="gear">1</span></div>
+<div id="bar"><div id="fill"></div></div>
+<div class="row">
+  <button id="start">Start engine</button>
+  <select id="engine" aria-label="Engine">
+    <option value="v8">V8 muscle</option>
+    <option value="v10">V10 supercar</option>
+    <option value="v12">V12 grand tourer</option>
+    <option value="i4">4-cylinder sport</option>
+  </select>
+  <select id="mode" aria-label="Speed source">
+    <option value="gps">GPS speed</option>
+    <option value="demo">Demo (parked)</option>
+  </select>
+</div>
+<label class="row sub">Volume <input id="vol" type="range" min="0" max="100" value="60"></label>
+<div class="row" id="pedals" hidden>
+  <button id="brake">Brake</button><button id="gas">Accelerate</button>
+</div>
+<div class="sub" id="status">Set up while parked, then press Start.</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+
+const ENGINES = {
+  v8:  {idle:750, red:6500, tone:95,  amps:[1,.6,.8,1.05,.55,.95,.7,.85], jitter:.10},
+  v10: {idle:950, red:8700, tone:150, amps:[1,.9,.95,.88,1,.92,.97,.9,.95,.88], jitter:.03},
+  v12: {idle:850, red:8200, tone:130, amps:Array(12).fill(.95), jitter:.02},
+  i4:  {idle:850, red:7200, tone:120, amps:[1,.85,.95,.88], jitter:.04}
+};
+const GEAR_TOP = [60, 100, 145, 190, 240, 300]; // km/h at redline
+const REF_RPM = 3000;
+
+let ctx, nodes, src, timer, watchId = null, running = false;
+let eng = ENGINES.v8;
+let speed = 0, accel = 0, thr = 0, rpm = 0, gear = 0, lastShift = 0, lastTick = 0;
+let fix = null, demoV = 0, gas = false, brake = false;
+
+/* ---------- Sound ---------- */
+function engineBuffer(e) {
+  const sr = ctx.sampleRate, cycles = 16, cycleSec = 120 / REF_RPM;
+  const n = Math.round(sr * cycleSec * cycles);
+  const buf = ctx.createBuffer(1, n, sr), d = buf.getChannelData(0);
+  const step = cycleSec / e.amps.length, len = Math.round(sr * .02);
+  for (let c = 0; c < cycles; c++) e.amps.forEach((amp, i) => {
+    const at = c * cycleSec + i * step + (Math.random() - .5) * step * e.jitter;
+    const a = amp * (.94 + Math.random() * .12), s0 = Math.round(at * sr);
+    for (let k = 0; k < len; k++) {
+      const t = k / sr;
+      const pulse = Math.exp(-t / .0025) * (1 - Math.exp(-t / .0002));
+      const hiss = (Math.random() * 2 - 1) * Math.exp(-t / .0012) * .22;
+      d[(s0 + k + n) % n] += a * (pulse + hiss);
+    }
+  });
+  let mean = 0, peak = 0;
+  for (const x of d) mean += x;
+  mean /= n;
+  for (let i = 0; i < n; i++) { d[i] -= mean; peak = Math.max(peak, Math.abs(d[i])); }
+  for (let i = 0; i < n; i++) d[i] /= peak;
+  return buf;
+}
+function filter(type, freq, q, gain = 0) {
+  const f = ctx.createBiquadFilter();
+  f.type = type; f.frequency.value = freq; f.Q.value = q; f.gain.value = gain;
+  return f;
+}
+function buildAudio() {
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const drive = ctx.createWaveShaper(), curve = new Float32Array(1024);
+  for (let i = 0; i < 1024; i++) curve[i] = Math.tanh((i / 511.5 - 1) * 2.2);
+  drive.curve = curve;
+  const body = filter('peaking', eng.tone, 1.2, 8);
+  const pipe = filter('peaking', 430, 1.5, 5);
+  const low = filter('lowpass', 800, .7);
+  const out = ctx.createGain(), master = ctx.createGain();
+  const comp = ctx.createDynamicsCompressor();
+  out.gain.value = 0;
+  master.gain.value = $('vol').value / 100;
+  drive.connect(body); body.connect(pipe); pipe.connect(low); low.connect(out);
+  out.connect(master); master.connect(comp); comp.connect(ctx.destination);
+
+  const nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), nd = nb.getChannelData(0);
+  for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const air = ctx.createBufferSource(), band = filter('bandpass', 900, .8), airGain = ctx.createGain();
+  air.buffer = nb; air.loop = true; airGain.gain.value = 0;
+  air.connect(band); band.connect(airGain); airGain.connect(out); air.start();
+  nodes = {drive, body, low, out, master, band, airGain, nb};
+}
+function loadEngine() {
+  if (src) { src.stop(); src.disconnect(); }
+  src = ctx.createBufferSource();
+  src.buffer = engineBuffer(eng); src.loop = true;
+  src.playbackRate.value = eng.idle / REF_RPM;
+  nodes.body.frequency.value = eng.tone;
+  src.connect(nodes.drive); src.start();
+}
+function pop() {
+  const s = ctx.createBufferSource(), g = ctx.createGain(), f = filter('lowpass', 1400, 1);
+  const t = ctx.currentTime;
+  s.buffer = nodes.nb;
+  g.gain.setValueAtTime(.25 + Math.random() * .3, t);
+  g.gain.exponentialRampToValueAtTime(.001, t + .07);
+  s.connect(f); f.connect(g); g.connect(nodes.master);
+  s.start(t, Math.random() * 1.8, .08);
+}
+
+/* ---------- Speed ---------- */
+function distance(a, b) {
+  const r = Math.PI / 180, x = (b.lon - a.lon) * r * Math.cos((a.lat + b.lat) * r / 2);
+  return Math.hypot(x, (b.lat - a.lat) * r) * 6371000;
+}
+function onFix(p) {
+  const now = performance.now(), c = p.coords;
+  const next = {t: now, stamp: p.timestamp, lat: c.latitude, lon: c.longitude, v: 0, a: 0};
+  const dt = fix ? (next.stamp - fix.stamp) / 1000 : 0;
+  if (fix && dt < .2) return;
+  if (c.speed !== null && Number.isFinite(c.speed)) next.v = Math.max(0, c.speed);
+  else if (fix && dt < 5 && c.accuracy < 50) next.v = distance(fix, next) / dt;
+  else if (fix) next.v = fix.v;
+  if (next.v > 90) return;
+  if (next.v < .6) next.v = 0;
+  if (fix && dt < 5) next.a = clamp(.7 * (next.v - fix.v) / dt + .3 * fix.a, -9, 9);
+  fix = next;
+  $('status').textContent = 'GPS active · accuracy ' + Math.round(c.accuracy) + ' m';
+}
+function gpsOn() {
+  gpsOff();
+  if (!navigator.geolocation) { $('status').textContent = 'This browser has no location support.'; return; }
+  $('status').textContent = 'Waiting for GPS…';
+  watchId = navigator.geolocation.watchPosition(onFix, e => {
+    $('status').textContent = e.code === 1
+      ? 'Location blocked. Allow it and use an https:// address.' : 'No GPS signal: ' + e.message;
+  }, {enableHighAccuracy: true, maximumAge: 0, timeout: 15000});
+}
+function gpsOff() {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null; fix = null;
+}
+function updateSpeed(dt, now) {
+  let target = 0, a = 0;
+  if ($('mode').value === 'demo') {
+    a = brake ? -7 : gas ? 5 * (1 - demoV / 70) : -.6;
+    demoV = Math.max(0, demoV + a * dt);
+    if (demoV === 0) a = 0;
+    target = demoV;
+  } else if (fix) {
+    const age = (now - fix.t) / 1000;
+    if (age < 5) {
+      a = age < 2 ? fix.a : 0;
+      target = Math.max(0, fix.v + fix.a * Math.min(age, 1)); // hide the GPS delay
+      if (fix.v === 0) { target = 0; a = 0; }
+    } else $('status').textContent = 'GPS signal lost';
+  }
+  speed += (target - speed) * (1 - Math.exp(-dt / .25));
+  accel += (a - accel) * (1 - Math.exp(-dt / .2));
+}
+
+/* ---------- Virtual gearbox ---------- */
+function updateEngine(dt, now) {
+  const kmh = speed * 3.6, moving = kmh > 2;
+  const wanted = moving ? clamp(.25 + accel / 4, 0, 1) : 0;
+  thr += (wanted - thr) * (1 - Math.exp(-dt / .12));
+  const part = g => kmh / GEAR_TOP[g], up = .42 + thr * .5;
+  if (now - lastShift > 700) {
+    const old = gear;
+    if (gear < 5 && part(gear) > up) gear++;
+    else if (gear > 0 && (part(gear) < .2 || (thr > .7 && part(gear - 1) < up - .15))) gear--;
+    if (gear !== old) lastShift = now;
+  }
+  let target = Math.max(eng.idle, part(gear) * eng.red);
+  if (gear === 0 && moving) target = Math.max(target, eng.idle + thr * 1800);
+  target = Math.min(target, eng.red);
+  rpm += (target - rpm) * (1 - Math.exp(-dt / .09));
+}
+function updateSound(now) {
+  const t = ctx.currentTime, r = rpm / eng.red, set = (p, v, tc = .04) => p.setTargetAtTime(v, t, tc);
+  const cut = now - lastShift < 120 ? .35 : 1;
+  const wobble = 1 + (Math.random() - .5) * .02 * (1 - r);
+  set(src.playbackRate, rpm / REF_RPM * wobble);
+  set(nodes.low.frequency, 350 + r * 2200 + thr * 3200);
+  set(nodes.out.gain, (.28 + r * .3 + thr * .35) * cut, .025);
+  set(nodes.band.frequency, 500 + r * 1800);
+  set(nodes.airGain.gain, .02 + r * thr * .16);
+  if (thr < .1 && r > .4 && Math.random() < .07) pop();
+}
+function tick() {
+  const now = performance.now(), dt = Math.min(.1, (now - lastTick) / 1000);
+  lastTick = now;
+  updateSpeed(dt, now); updateEngine(dt, now); updateSound(now);
+  $('speed').textContent = Math.round(speed * 3.6);
+  $('rpm').textContent = Math.round(rpm / 50) * 50;
+  $('gear').textContent = gear + 1;
+  $('fill').style.width = clamp(rpm / eng.red * 100, 0, 100) + '%';
+}
+
+/* ---------- Controls ---------- */
+function applyMode() {
+  const demo = $('mode').value === 'demo';
+  $('pedals').hidden = !demo;
+  gas = brake = false; demoV = 0;
+  if (demo) { gpsOff(); $('status').textContent = 'Demo mode: use only while parked.'; }
+  else if (running) gpsOn();
+  else $('status').textContent = 'Press Start and allow location.';
+}
+$('start').onclick = async () => {
+  if (running) {
+    running = false; clearInterval(timer); gpsOff();
+    $('start').textContent = 'Start engine'; $('status').textContent = 'Stopped';
+    await ctx.suspend(); return;
+  }
+  running = true;
+  if (!ctx) buildAudio();
+  await ctx.resume();
+  loadEngine();
+  speed = accel = thr = gear = 0; rpm = eng.idle; lastTick = performance.now();
+  $('start').textContent = 'Stop engine';
+  applyMode();
+  clearInterval(timer); timer = setInterval(tick, 30);
+};
+$('engine').onchange = () => { eng = ENGINES[$('engine').value]; if (running) loadEngine(); };
+$('mode').onchange = applyMode;
+$('vol').oninput = () => { if (nodes) nodes.master.gain.setTargetAtTime($('vol').value / 100, ctx.currentTime, .05); };
+function pedal(id, set) {
+  $(id).onpointerdown = e => { e.preventDefault(); set(true); };
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $(id).addEventListener(ev, () => set(false));
+}
+pedal('gas', v => gas = v);
+pedal('brake', v => brake = v);
+</script>
+</body>
+</html>
