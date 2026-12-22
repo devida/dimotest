@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Model Y Trip Planner</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0d0f12;color:#f2f2f2;font-family:system-ui,sans-serif;font-size:19px;line-height:1.45}
+main{max-width:1050px;margin:auto;padding:24px;display:grid;gap:22px}
+h1{margin:0;font-size:32px} h2{margin:0 0 16px;font-size:24px} h3{margin:0 0 6px;font-size:22px}
+section{background:#171b20;border-radius:18px;padding:22px;min-width:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px}
+label{display:grid;gap:6px;color:#aab3bd;font-size:16px;align-content:end}
+input,select{width:100%;font-size:20px;padding:13px;border-radius:11px;border:1px solid #39414b;background:#22272e;color:#fff}
+label.check{display:flex;align-items:center;gap:12px;font-size:18px}
+label.check input{width:28px;height:28px;flex:none}
+button{font-size:19px;padding:14px 22px;border:0;border-radius:12px;background:#343c46;color:#fff}
+.stop{display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:12px;align-items:end;padding:14px 0;border-bottom:1px solid #39414b}
+.stop small{grid-column:1/-1;color:#aab3bd}
+@media(max-width:700px){.stop{grid-template-columns:1fr 1fr}}
+.result{margin-top:20px;padding:20px;border-radius:14px;background:#22272e;border-left:8px solid #888}
+.good{border-color:#3ecf7a}.tight{border-color:#ffc145}.bad{border-color:#ff5a4d}
+.big{font-size:30px;font-weight:700}
+.muted{color:#aab3bd;font-size:16px}
+.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:20px}
+.plans .result{margin:0} ol{padding-left:24px;margin:12px 0} li{margin-bottom:10px}
+table{width:100%;border-collapse:collapse;margin-top:16px}
+th,td{text-align:left;padding:10px 6px;border-bottom:1px solid #39414b}
+th{color:#aab3bd;font-weight:500;font-size:16px}
+tr.best td{color:#3ecf7a;font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<h1>Model Y Trip Planner</h1>
+
+<section>
+<h2>Car and conditions</h2>
+<div class="grid">
+  <label>Battery at departure (%)<input id="soc" type="number" value="80" min="1" max="100"></label>
+  <label>Battery health (%)<input id="health" type="number" value="93" min="60" max="100"></label>
+  <label>Keep in reserve (%)<input id="reserve" type="number" value="15" min="0" max="50"></label>
+  <label>Outside temperature (°C)<input id="temp" type="number" value="0" min="-30" max="45"></label>
+  <label>Cruising speed (km/h)<input id="speed" type="number" value="120" min="40" max="140"></label>
+  <label>Wind (km/h)<input id="wind" type="number" value="10" min="0" max="100"></label>
+  <label>Wind direction<select id="windDir">
+    <option value="head">Headwind</option><option value="cross">Side wind</option><option value="tail">Tailwind</option>
+  </select></label>
+  <label>Road<select id="road">
+    <option value="1">Dry</option><option value="1.15">Wet</option><option value="1.35">Snow or slush</option>
+  </select></label>
+  <label>My correction (%)<input id="adjust" type="number" value="4" min="-30" max="50"></label>
+  <label>Value of my time (€/hour)<input id="timeValue" type="number" value="10" min="0"></label>
+  <label>Extra minutes per stop<input id="overhead" type="number" value="8" min="0"></label>
+  <label class="check"><input id="preheat" type="checkbox"> Preheated while plugged in</label>
+</div>
+</section>
+
+<section>
+<h2>Winter range check</h2>
+<div class="grid">
+  <label>Trip distance (km)<input id="distance" type="number" value="300" min="1" max="3000"></label>
+  <label>Destination higher (+) or lower (−) by (m)<input id="climb" type="number" value="0"></label>
+</div>
+<div id="rangeOut"></div>
+</section>
+
+<section>
+<h2>Trip planner</h2>
+<p class="muted">Uses the trip distance above. Add chargers along your route, measured in km from the start. The first three are made-up examples.</p>
+<div class="grid">
+  <label>Arrive with at least (%)<input id="arriveMin" type="number" value="20" min="0" max="90"></label>
+  <label>Never charge above (%)<input id="maxSoc" type="number" value="85" min="30" max="100"></label>
+</div>
+<div id="stops"></div>
+<p><button id="add" type="button">Add charger</button></p>
+<div id="tripOut"></div>
+</section>
+
+<section>
+<h2>Charge or wait?</h2>
+<p class="muted">For a quick decision on the way home. Set the battery level at the top to what you have now.</p>
+<div class="grid">
+  <label>Price here (€/kWh)<input id="priceNow" type="number" value="0.42" min="0" step="0.01"></label>
+  <label>Charger power here (kW)<input id="powerNow" type="number" value="150" min="1"></label>
+  <label>Distance to next charger (km)<input id="toNext" type="number" value="70" min="0"></label>
+  <label>Price at next charger (€/kWh)<input id="priceNext" type="number" value="0.36" min="0" step="0.01"></label>
+  <label>Next charger power (kW)<input id="powerNext" type="number" value="250" min="1"></label>
+  <label>From next charger to home (km)<input id="toHome" type="number" value="110" min="0"></label>
+  <label>Price at home (€/kWh)<input id="priceHome" type="number" value="0.15" min="0" step="0.01"></label>
+  <label>Battery wanted after home charging (%)<input id="target" type="number" value="80" min="20" max="100"></label>
+</div>
+<div id="chargeOut"></div>
+</section>
+
+<p class="muted">Estimates only. Your car's own energy prediction takes priority. Fill this in while parked.</p>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+
+// 2023 Model Y Long Range AWD: usable kWh, drag area, mass with passengers, peak kW
+const CAR = {kwh: 75, cda: .62, mass: 2130, peak: 250};
+const EFF = .88, DC_LOSS = 1.05, AC_LOSS = 1.1, KEY = 'model-y-planner';
+const fields = [...document.querySelectorAll('input,select')];
+let stops = [
+  {name: 'Example charger A', km: 80,  price: .42, kw: 150, checked: ''},
+  {name: 'Example charger B', km: 150, price: .34, kw: 250, checked: ''},
+  {name: 'Example charger C', km: 230, price: .39, kw: 250, checked: ''}
+];
+
+function readInputs() {
+  const v = {};
+  for (const f of fields) {
+    if (f.type === 'checkbox') v[f.id] = f.checked;
+    else if (f.id === 'windDir') v[f.id] = f.value;
+    else {
+      const n = f.value === '' ? NaN : Number(f.value);
+      if (!Number.isFinite(n) || (f.min !== undefined && f.min !== '' && n < +f.min)
+        || (f.max !== undefined && f.max !== '' && n > +f.max)) return null;
+      v[f.id] = n;
+    }
+  }
+  return v;
+}
+
+/* ---------- Energy model ---------- */
+function perKm(v, kmh = v.speed) {                       // kWh per km
+  const s = kmh / 3.6, w = v.wind / 3.6, air = 353 / (273 + v.temp);
+  let flow;
+  if (v.windDir === 'cross') flow = s * Math.hypot(s, w);
+  else { const rel = s + (v.windDir === 'head' ? w : -w); flow = rel * Math.abs(rel); }
+  const cold = Math.max(0, 20 - v.temp);
+  const drag = .5 * air * CAR.cda * flow;
+  const rolling = CAR.mass * 9.81 * .0095 * (1 + .008 * cold) * v.road;
+  const climateKw = .3 + (v.temp < 18 ? .085 * cold : Math.max(0, v.temp - 24) * .07);
+  return (Math.max(0, drag + rolling) / 3600 / EFF + climateKw / kmh) * (1 + v.adjust / 100);
+}
+const capacity = v => CAR.kwh * v.health / 100 * (1 - clamp(20 - v.temp, 0, 45) * .003);
+const warmup = v => v.preheat ? 0 : Math.max(0, 20 - v.temp) * .05;
+function climbEnergy(v) {
+  const e = CAR.mass * 9.81 * v.climb / 3.6e6;
+  return e > 0 ? e / EFF : e * .7;
+}
+const arrival = (v, kmh) =>
+  v.soc - (v.distance * perKm(v, kmh) + warmup(v) + climbEnergy(v)) / capacity(v) * 100;
+
+/* ---------- Charging speed ---------- */
+function curve(soc) {                                    // share of peak power
+  const pts = [[0,.7],[10,1],[20,.95],[30,.72],[40,.58],[50,.47],[60,.4],[70,.33],[80,.25],[90,.14],[100,.05]];
+  for (let i = 1; i < pts.length; i++) if (soc <= pts[i][0]) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+    return y0 + (soc - x0) / (x1 - x0) * (y1 - y0);
+  }
+  return .05;
+}
+function chargeMinutes(v, from, to, kw) {
+  const cap = capacity(v), step = (to - from) / 100;
+  let hours = 0;
+  for (let i = 0; i < 100; i++)
+    hours += step / 100 * cap / Math.min(kw, CAR.peak * curve(from + (i + .5) * step));
+  return hours * 60;
+}
+
+/* ---------- Range check ---------- */
+function showRange(v) {
+  const a = arrival(v, v.speed);
+  let cls = 'good', title = 'Yes, without charging';
+  if (a < 0) { cls = 'bad'; title = 'You need to charge on the way'; }
+  else if (a < v.reserve) { cls = 'bad'; title = 'Too risky without charging'; }
+  else if (a < v.reserve + 5) { cls = 'tight'; title = 'Possible, but tight'; }
+  let advice = '';
+  if (a < v.reserve) {
+    let ok = 0;
+    for (let s = Math.floor((v.speed - 1) / 5) * 5; s >= 70; s -= 5)
+      if (arrival(v, s) >= v.reserve) { ok = s; break; }
+    const leave = Math.ceil(v.soc + v.reserve - a);
+    advice = ok ? `Slowing to ${ok} km/h would keep your reserve. ` : 'Slowing down alone is not enough. ';
+    advice += leave <= 100 ? `Or leave with at least ${leave}%.` : 'See the trip planner below for stops.';
+  }
+  const usable = Math.max(0, (v.soc - v.reserve) / 100 * capacity(v) - warmup(v));
+  const speeds = [...new Set([90, 100, 110, 120, 130, 140, v.speed])].sort((x, y) => x - y);
+  $('rangeOut').innerHTML = `<div class="result ${cls}"><div class="big">${title}</div>
+    <div>${a < 0 ? 'The battery would run out before you arrive.' : `Estimated arrival: <b>${Math.round(a)}%</b>`}</div>
+    <div>${advice}</div></div>
+    <table><tr><th>Speed</th><th>kWh/100 km</th><th>Flat range to reserve</th><th>Arrive with</th></tr>${speeds.map(s => {
+      const p = arrival(v, s);
+      return `<tr class="${s === v.speed ? 'best' : ''}"><td>${s} km/h</td><td>${(perKm(v, s) * 100).toFixed(1)}</td>
+        <td>${Math.round(usable / perKm(v, s))} km</td><td>${p < 0 ? 'Will not reach' : Math.round(p) + '%'}</td></tr>`;
+    }).join('')}</table>`;
+}
+
+/* ---------- Trip planner: tries every charge level in 0.5% steps ---------- */
+function planTrip(v, list, score) {
+  const cap = capacity(v), G = 2, top = Math.floor(v.maxSoc * G);
+  const tripUse = v.distance * perKm(v) + climbEnergy(v);
+  const used = km => km === 0 ? 0 : Math.ceil((warmup(v) + tripUse * km / v.distance) / cap * 100 * G);
+  const nodes = [{km: 0}, ...list, {km: v.distance, end: true}];
+  let states = new Map([[Math.floor(v.soc * G), {obj: 0, cost: 0, min: 0, path: null}]]);
+
+  for (let i = 0; i < nodes.length - 1; i++) {
+    const n = nodes[i], next = nodes[i + 1];
+    const leg = Math.max(0, used(next.km) - used(n.km));
+    const need = Math.ceil((next.end ? Math.max(v.arriveMin, v.reserve) : v.reserve) * G);
+    const clock = [0];
+    if (i > 0) for (let s = 0; s < 100 * G; s++)
+      clock.push(clock[s] + cap / (100 * G) / Math.min(n.kw, CAR.peak * curve((s + .5) / G)) * 60);
+    const after = new Map();
+    const move = (level, st) => {
+      const a = Math.min(100 * G, level - leg);
+      if (a < need) return;
+      const old = after.get(a);
+      if (!old || st.obj < old.obj) after.set(a, st);
+    };
+    for (const [s, st] of states) {
+      move(s, st);                                       // drive past
+      if (i === 0) continue;
+      for (let t = s + 1; t <= top; t++) {               // or charge to t
+        const min = clock[t] - clock[s] + v.overhead;
+        const cost = (t - s) / (100 * G) * cap * DC_LOSS * n.price;
+        move(t, {obj: st.obj + score(min, cost), cost: st.cost + cost, min: st.min + min,
+          path: {before: st.path, name: n.name, km: n.km, from: s / G, to: t / G, min, cost}});
+      }
+    }
+    states = after;
+    if (!states.size) return null;
+  }
+  let best = null;
+  for (const [s, st] of states) if (!best || st.obj < best.obj) best = {...st, arrive: s / G};
+  best.stops = [];
+  for (let p = best.path; p; p = p.before) best.stops.unshift(p);
+  return best;
+}
+function showTrip(v) {
+  const valid = stops.filter(s => s.km > 0 && s.km < v.distance && s.price !== '' && s.price >= 0 && s.kw > 0)
+    .map(s => ({...s, name: s.name || 'Charger at ' + s.km + ' km'})).sort((a, b) => a.km - b.km);
+  const skipped = stops.length - valid.length;
+  const note = skipped ? `<p class="muted">${skipped} charger(s) ignored: incomplete or beyond your destination.</p>` : '';
+  const types = [
+    ['Fastest', (m, c) => m + c * .001],
+    ['Cheapest', (m, c) => c + m * .0001],
+    ['Balanced', (m, c) => c + m / 60 * v.timeValue]
+  ];
+  const plans = types.map(([name, score]) => [name, planTrip(v, valid, score)]);
+  if (!plans[0][1]) {
+    $('tripOut').innerHTML = `<div class="result bad"><div class="big">No safe plan found</div>
+      <div>Add another charger, leave with more battery, drive slower or raise the charging limit.</div></div>${note}`;
+    return;
+  }
+  $('tripOut').innerHTML = '<div class="plans">' + plans.map(([name, p]) => `
+    <div class="result ${name === 'Balanced' ? 'good' : ''}"><h3>${name}</h3>
+      <div class="big">€${p.cost.toFixed(2)} · ${Math.round(p.min)} min</div>
+      ${p.stops.length ? '<ol>' + p.stops.map(s => `<li><b>${esc(s.name)}</b> (${s.km} km)<br>
+        ${Math.floor(s.from)}% → ${Math.ceil(s.to)}%, ${Math.round(s.min)} min, €${s.cost.toFixed(2)}</li>`).join('') + '</ol>'
+        : '<p>No charging needed.</p>'}
+      <div class="muted">Arrive with about ${Math.floor(p.arrive)}%</div></div>`).join('') + '</div>'
+    + `<p class="muted">Minutes are total stop time, including the extra minutes per stop. Driving time is not included.</p>${note}`;
+}
+
+/* ---------- Charger list ---------- */
+function renderStops() {
+  $('stops').innerHTML = '';
+  stops.forEach((s, i) => {
+    const row = document.createElement('div');
+    row.className = 'stop';
+    const date = document.createElement('small');
+    const showDate = () => date.textContent = s.checked ? 'Price entered ' + s.checked : 'Price not confirmed yet';
+    for (const [key, title] of [['name', 'Charger'], ['km', 'Km from start'], ['price', '€/kWh'], ['kw', 'Power (kW)']]) {
+      const label = document.createElement('label'), input = document.createElement('input');
+      label.textContent = title;
+      input.type = key === 'name' ? 'text' : 'number';
+      if (key !== 'name') { input.min = 0; input.step = 'any'; }
+      input.value = s[key];
+      input.addEventListener('input', () => {
+        s[key] = key === 'name' ? input.value : input.value === '' ? '' : Number(input.value);
+        if (key === 'price') { s.checked = new Date().toLocaleDateString('en-GB'); showDate(); }
+        update();
+      });
+      label.append(input); row.append(label);
+    }
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.textContent = 'Remove';
+    remove.onclick = () => { stops.splice(i, 1); renderStops(); update(); };
+    showDate();
+    row.append(remove, date); $('stops').append(row);
+  });
+}
+$('add').onclick = () => {
+  stops.push({name: '', km: '', price: '', kw: 250, checked: ''});
+  renderStops(); update();
+};
+
+/* ---------- Charge or wait ---------- */
+function stopOption(v, name, socAt, pctAfter, price, kw) {
+  if (socAt < v.reserve && name !== 'Charge here') return {name, no: 'Cannot reach it with your reserve'};
+  const needed = Math.max(socAt, v.reserve + pctAfter);
+  if (needed > 100) return {name, no: 'One stop is not enough'};
+  const cheaper = price * DC_LOSS < v.priceHome * AC_LOSS;
+  const to = cheaper ? Math.max(needed, Math.min(80, v.target + pctAfter)) : needed;
+  if (to - socAt < .5) return {name, no: 'No charging needed'};
+  const cap = capacity(v) / 100, homePct = Math.max(0, v.target - (to - pctAfter));
+  const cost = (to - socAt) * cap * DC_LOSS * price + homePct * cap * AC_LOSS * v.priceHome;
+  const minutes = chargeMinutes(v, socAt, to, kw) + v.overhead;
+  return {name, from: socAt, to, cost, minutes, score: cost + minutes / 60 * v.timeValue};
+}
+function showCharge(v) {
+  const cap = capacity(v), pct = km => km * perKm(v) / cap * 100;
+  const first = pct(v.toNext) + warmup(v) / cap * 100, second = pct(v.toHome);
+  const atHome = v.soc - first - second;
+  const homeCost = Math.max(0, v.target - atHome) * cap / 100 * AC_LOSS * v.priceHome;
+  const options = [
+    stopOption(v, 'Charge here', v.soc, first + second, v.priceNow, v.powerNow),
+    stopOption(v, 'Next charger', v.soc - first, second, v.priceNext, v.powerNext),
+    atHome < v.reserve ? {name: 'Wait until home', no: 'Not enough battery'}
+      : {name: 'Wait until home', home: true, cost: homeCost, minutes: 0, score: homeCost}
+  ];
+  const valid = options.filter(o => !o.no).sort((a, b) => a.score - b.score), best = valid[0];
+  let cls = 'bad', title = 'You need more than one stop', text = 'No single option gets you home with your reserve.';
+  if (best) {
+    cls = 'good';
+    title = best.home ? 'Wait and charge at home'
+      : `${best.name === 'Charge here' ? 'Charge here' : 'Wait for the next charger'} to ${Math.ceil(best.to)}%`;
+    text = valid[1] ? `Best by €${(valid[1].score - best.score).toFixed(2)}, counting the value of your time.`
+      : 'This is the only option that works with your reserve.';
+  }
+  $('chargeOut').innerHTML = `<div class="result ${cls}"><div class="big">${title}</div><div>${text}</div></div>
+    <table><tr><th>Option</th><th>Charge at stop</th><th>Stop time</th><th>Total cost*</th></tr>${options.map(o => o.no
+      ? `<tr><td>${o.name}</td><td colspan="3" class="muted">${o.no}</td></tr>`
+      : `<tr class="${o === best ? 'best' : ''}"><td>${o.name}</td>
+         <td>${o.home ? 'At home only' : `${Math.round(o.from)}% → ${Math.ceil(o.to)}%`}</td>
+         <td>${Math.round(o.minutes)} min</td><td>€${o.cost.toFixed(2)}</td></tr>`).join('')}</table>
+    <p class="muted">*Includes topping up at home to at least ${v.target}%, so the options are comparable.</p>`;
+}
+
+/* ---------- Save and update ---------- */
+let waiting;
+function update() { clearTimeout(waiting); waiting = setTimeout(calculate, 200); }
+function calculate() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({stops,
+      fields: Object.fromEntries(fields.map(f => [f.id, f.type === 'checkbox' ? f.checked : f.value]))}));
+  } catch (e) {}
+  const v = readInputs();
+  if (!v || v.target < v.reserve) {
+    $('rangeOut').innerHTML = $('tripOut').innerHTML = $('chargeOut').innerHTML =
+      '<div class="result tight">Check that every field has a sensible value.</div>';
+    return;
+  }
+  showRange(v); showTrip(v); showCharge(v);
+}
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+  if (Array.isArray(saved.stops)) stops = saved.stops;
+  for (const f of fields) if (saved.fields && f.id in saved.fields) {
+    if (f.type === 'checkbox') f.checked = saved.fields[f.id]; else f.value = saved.fields[f.id];
+  }
+} catch (e) {}
+fields.forEach(f => f.addEventListener('input', update));
+renderStops();
+calculate();
+</script>
+</body>
+</html>
