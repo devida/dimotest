@@ -63,7 +63,7 @@ const ENGINES = {
   v12:    {idle:850, red:8200, tone:130, amps:Array(12).fill(.95), jitter:.02, pops:.05},
   i4:     {idle:850, red:7200, tone:120, amps:[1,.85,.95,.88], jitter:.04, pops:.07}
 };
-const GEAR_TOP = [60, 100, 145, 190, 240, 300]; // km/h at redline
+const GEAR_TOP = [55, 85, 120, 155, 190, 230]; // km/h at redline
 const REF_RPM = 3000;
 
 let ctx, nodes, src, timer, watchId = null, running = false;
