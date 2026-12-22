@@ -27,6 +27,10 @@ input[type=range]{width:260px;height:40px}
 <div class="row">
   <button id="start">Start engine</button>
   <select id="engine" aria-label="Engine">
+    <option value="subaru">Subaru Impreza 2008 (boxer turbo)</option>
+    <option value="evo">Mitsubishi Lancer Evo (turbo)</option>
+    <option value="x5m">BMW X5 M (V8 twin-turbo)</option>
+    <option value="x5d">BMW X5 3.0d (diesel)</option>
     <option value="v8">V8 muscle</option>
     <option value="v10">V10 supercar</option>
     <option value="v12">V12 grand tourer</option>
@@ -47,18 +51,25 @@ input[type=range]{width:260px;height:40px}
 const $ = id => document.getElementById(id);
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 
+/* tone = depth, shift = uneven rhythm, hiss = roughness,
+   turbo = whistle level, bov = "pssh" level, pops = exhaust pops */
 const ENGINES = {
-  v8:  {idle:750, red:6500, tone:95,  amps:[1,.6,.8,1.05,.55,.95,.7,.85], jitter:.10},
-  v10: {idle:950, red:8700, tone:150, amps:[1,.9,.95,.88,1,.92,.97,.9,.95,.88], jitter:.03},
-  v12: {idle:850, red:8200, tone:130, amps:Array(12).fill(.95), jitter:.02},
-  i4:  {idle:850, red:7200, tone:120, amps:[1,.85,.95,.88], jitter:.04}
+  subaru: {idle:750, red:6700, tone:85,  amps:[1,.9,.6,.55], shift:[0,0,.32,.32], jitter:.05, turbo:.6, bov:.8, pops:.07},
+  evo:    {idle:850, red:7000, tone:125, amps:[1,.9,.96,.88], jitter:.04, hiss:.3, turbo:1, bov:1, pops:.14},
+  x5m:    {idle:700, red:6800, tone:80,  amps:[1,.75,.88,1,.7,.95,.8,.9], jitter:.05, turbo:.35, bov:.3, pops:.1},
+  x5d:    {idle:700, red:4800, tone:75,  amps:[1,.93,.97,.9,.98,.94], jitter:.03, hiss:.55, turbo:.5, bov:0, pops:0},
+  v8:     {idle:750, red:6500, tone:95,  amps:[1,.6,.8,1.05,.55,.95,.7,.85], jitter:.10, pops:.07},
+  v10:    {idle:950, red:8700, tone:150, amps:[1,.9,.95,.88,1,.92,.97,.9,.95,.88], jitter:.03, pops:.07},
+  v12:    {idle:850, red:8200, tone:130, amps:Array(12).fill(.95), jitter:.02, pops:.05},
+  i4:     {idle:850, red:7200, tone:120, amps:[1,.85,.95,.88], jitter:.04, pops:.07}
 };
 const GEAR_TOP = [60, 100, 145, 190, 240, 300]; // km/h at redline
 const REF_RPM = 3000;
 
 let ctx, nodes, src, timer, watchId = null, running = false;
-let eng = ENGINES.v8;
+let eng = ENGINES.subaru;
 let speed = 0, accel = 0, thr = 0, rpm = 0, gear = 0, lastShift = 0, lastTick = 0;
+let boost = 0, boostReady = false;
 let fix = null, demoV = 0, gas = false, brake = false;
 
 /* ---------- Sound ---------- */
@@ -67,13 +78,15 @@ function engineBuffer(e) {
   const n = Math.round(sr * cycleSec * cycles);
   const buf = ctx.createBuffer(1, n, sr), d = buf.getChannelData(0);
   const step = cycleSec / e.amps.length, len = Math.round(sr * .02);
+  const rough = e.hiss ?? .22;
   for (let c = 0; c < cycles; c++) e.amps.forEach((amp, i) => {
-    const at = c * cycleSec + i * step + (Math.random() - .5) * step * e.jitter;
+    const late = e.shift ? e.shift[i] : 0;
+    const at = c * cycleSec + (i + late) * step + (Math.random() - .5) * step * e.jitter;
     const a = amp * (.94 + Math.random() * .12), s0 = Math.round(at * sr);
     for (let k = 0; k < len; k++) {
       const t = k / sr;
       const pulse = Math.exp(-t / .0025) * (1 - Math.exp(-t / .0002));
-      const hiss = (Math.random() * 2 - 1) * Math.exp(-t / .0012) * .22;
+      const hiss = (Math.random() * 2 - 1) * Math.exp(-t / .0012) * rough;
       d[(s0 + k + n) % n] += a * (pulse + hiss);
     }
   });
@@ -109,10 +122,15 @@ function buildAudio() {
   const air = ctx.createBufferSource(), band = filter('bandpass', 900, .8), airGain = ctx.createGain();
   air.buffer = nb; air.loop = true; airGain.gain.value = 0;
   air.connect(band); band.connect(airGain); airGain.connect(out); air.start();
-  nodes = {drive, body, low, out, master, band, airGain, nb};
+
+  const whistle = ctx.createOscillator(), whistleGain = ctx.createGain();
+  whistle.type = 'sine'; whistle.frequency.value = 2500; whistleGain.gain.value = 0;
+  whistle.connect(whistleGain); whistleGain.connect(master); whistle.start();
+  nodes = {drive, body, low, out, master, band, airGain, nb, whistle, whistleGain};
 }
 function loadEngine() {
   if (src) { src.stop(); src.disconnect(); }
+  boost = 0; boostReady = false;
   src = ctx.createBufferSource();
   src.buffer = engineBuffer(eng); src.loop = true;
   src.playbackRate.value = eng.idle / REF_RPM;
@@ -127,6 +145,19 @@ function pop() {
   g.gain.exponentialRampToValueAtTime(.001, t + .07);
   s.connect(f); f.connect(g); g.connect(nodes.master);
   s.start(t, Math.random() * 1.8, .08);
+}
+function blowOff(level) {
+  if (!level) return;
+  const s = ctx.createBufferSource(), g = ctx.createGain(), f = filter('bandpass', 3600, 1.1);
+  const t = ctx.currentTime;
+  s.buffer = nodes.nb;
+  f.frequency.setValueAtTime(3600, t);
+  f.frequency.exponentialRampToValueAtTime(1300, t + .4);
+  g.gain.setValueAtTime(.001, t);
+  g.gain.exponentialRampToValueAtTime(.4 * level, t + .02);
+  g.gain.exponentialRampToValueAtTime(.001, t + .42);
+  s.connect(f); f.connect(g); g.connect(nodes.master);
+  s.start(t, Math.random() * 1.4, .45);
 }
 
 /* ---------- Speed ---------- */
@@ -180,7 +211,7 @@ function updateSpeed(dt, now) {
   accel += (a - accel) * (1 - Math.exp(-dt / .2));
 }
 
-/* ---------- Virtual gearbox ---------- */
+/* ---------- Virtual gearbox and turbo ---------- */
 function updateEngine(dt, now) {
   const kmh = speed * 3.6, moving = kmh > 2;
   const wanted = moving ? clamp(.25 + accel / 4, 0, 1) : 0;
@@ -191,11 +222,17 @@ function updateEngine(dt, now) {
     if (gear < 5 && part(gear) > up) gear++;
     else if (gear > 0 && (part(gear) < .2 || (thr > .7 && part(gear - 1) < up - .15))) gear--;
     if (gear !== old) lastShift = now;
+    if (gear > old && boost > .5) { blowOff(eng.bov); boost *= .5; boostReady = false; }
   }
   let target = Math.max(eng.idle, part(gear) * eng.red);
   if (gear === 0 && moving) target = Math.max(target, eng.idle + thr * 1800);
   target = Math.min(target, eng.red);
   rpm += (target - rpm) * (1 - Math.exp(-dt / .09));
+
+  const goal = eng.turbo ? thr * clamp((rpm / eng.red - .25) / .3, 0, 1) : 0;
+  boost += (goal - boost) * (1 - Math.exp(-dt / (goal > boost ? .5 : .15)));
+  if (boost > .5) boostReady = true;
+  if (boostReady && thr < .3) { blowOff(eng.bov); boostReady = false; }
 }
 function updateSound(now) {
   const t = ctx.currentTime, r = rpm / eng.red, set = (p, v, tc = .04) => p.setTargetAtTime(v, t, tc);
@@ -206,7 +243,9 @@ function updateSound(now) {
   set(nodes.out.gain, (.28 + r * .3 + thr * .35) * cut, .025);
   set(nodes.band.frequency, 500 + r * 1800);
   set(nodes.airGain.gain, .02 + r * thr * .16);
-  if (thr < .1 && r > .4 && Math.random() < .07) pop();
+  set(nodes.whistle.frequency, 2500 + boost * 4500);
+  set(nodes.whistleGain.gain, (eng.turbo || 0) * boost * boost * .035);
+  if (thr < .1 && r > .4 && Math.random() < (eng.pops || 0)) pop();
 }
 function tick() {
   const now = performance.now(), dt = Math.min(.1, (now - lastTick) / 1000);
@@ -234,6 +273,7 @@ $('start').onclick = async () => {
     await ctx.suspend(); return;
   }
   running = true;
+  eng = ENGINES[$('engine').value];
   if (!ctx) buildAudio();
   await ctx.resume();
   loadEngine();
